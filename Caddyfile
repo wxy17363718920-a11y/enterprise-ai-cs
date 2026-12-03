@@ -1,0 +1,4 @@
+# 将 your-domain.com 替换为你的真实域名，Caddy 会自动签发 HTTPS 证书并支持 WSS
+your-domain.com {
+    reverse_proxy 127.0.0.1:8000
+}

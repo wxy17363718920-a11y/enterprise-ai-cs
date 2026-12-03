@@ -1,0 +1,7 @@
+torch
+onnx
+onnxscript
+onnxruntime
+numpy
+openai
+python-dotenv

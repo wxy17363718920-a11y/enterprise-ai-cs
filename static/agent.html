@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>坐席协同 & LLMOps 运营中心</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+  </style>
+</head>
+<body class="bg-slate-100 h-[100dvh] flex flex-col overflow-hidden">
+    <div id="adminLoginModal" class="hidden fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 space-y-4">
+      <div>
+        <h2 class="font-bold text-slate-800 text-lg">🔐 坐席与 LLMOps 管理员登录</h2>
+        <p class="text-xs text-slate-500 mt-0.5">受保护的管理后台，请验证管理员身份</p>
+      </div>
+      <div class="space-y-3 text-sm">
+        <input id="adminUser" type="text" placeholder="管理员账号" value="admin" class="w-full border rounded-xl px-3 py-2 text-base sm:text-sm" />
+        <input id="adminPass" type="password" placeholder="管理员密码" class="w-full border rounded-xl px-3 py-2 text-base sm:text-sm" onkeydown="if(event.key==='Enter') submitAdminLogin()" />
+        <div id="adminLoginErr" class="hidden text-xs text-red-600"></div>
+        <button onclick="submitAdminLogin()" class="w-full bg-slate-900 hover:bg-slate-800 text-white py-2.5 rounded-xl font-medium">登录管理后台</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toastBox" class="fixed top-4 right-4 left-4 sm:left-auto z-50 space-y-2 pointer-events-none flex flex-col items-end"></div>
+
+  <header class="bg-slate-900 text-white px-4 sm:px-6 py-3 flex items-center justify-between shadow shrink-0">
+    <div class="flex items-center gap-2">
+      <span class="font-bold text-sm sm:text-base truncate">🎧 坐席 Copilot & LLMOps 中心</span>
+      <span class="hidden sm:inline text-[11px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 px-2 py-0.5 rounded-full">v3.0</span>
+    </div>
+    <div class="flex gap-2 text-xs shrink-0">
+      <a href="/" target="_blank" class="bg-slate-800 hover:bg-slate-700 px-2.5 py-1.5 rounded-lg border border-slate-700">用户端 ↗</a>
+      <button onclick="logoutAdmin()" class="bg-slate-800 hover:bg-red-600/80 px-2.5 py-1.5 rounded-lg border border-slate-700">退出</button>
+      <button onclick="refreshAll()" class="bg-blue-600 hover:bg-blue-500 px-2.5 sm:px-3 py-1.5 rounded-lg font-medium">🔄 刷新</button>
+    </div>
+  </header>
+
+  <!-- 5 项大盘（手机横向滑动，PC五列等分） -->
+  <section class="bg-white border-b px-3 sm:px-6 py-2.5 flex lg:grid lg:grid-cols-5 gap-2.5 overflow-x-auto no-scrollbar text-center shrink-0">
+    <div class="shrink-0 min-w-[110px] bg-slate-50 rounded-xl p-2 border">
+      <div class="text-[10px] text-slate-500">累计会话</div>
+      <div id="mTotal" class="text-base sm:text-lg font-bold text-slate-800">-</div>
+    </div>
+    <div class="shrink-0 min-w-[110px] bg-slate-50 rounded-xl p-2 border">
+      <div class="text-[10px] text-slate-500">转人工率</div>
+      <div id="mHandoff" class="text-base sm:text-lg font-bold text-amber-600">-</div>
+    </div>
+    <div class="shrink-0 min-w-[110px] bg-slate-50 rounded-xl p-2 border">
+      <div class="text-[10px] text-slate-500">缓存命中</div>
+      <div id="mCache" class="text-base sm:text-lg font-bold text-emerald-600">-</div>
+    </div>
+    <div class="shrink-0 min-w-[110px] bg-slate-50 rounded-xl p-2 border">
+      <div class="text-[10px] text-slate-500">平均耗时</div>
+      <div id="mLatency" class="text-base sm:text-lg font-bold text-blue-600">-</div>
+    </div>
+    <div class="shrink-0 min-w-[110px] bg-slate-50 rounded-xl p-2 border">
+      <div class="text-[10px] text-slate-500">Auto-QA 均分</div>
+      <div id="mQA" class="text-base sm:text-lg font-bold text-purple-600">-</div>
+    </div>
+  </section>
+
+  <div class="flex-1 flex overflow-hidden">
+    <!-- 左栏：队列 -->
+    <aside id="colQueue" class="w-full lg:w-72 bg-white border-r overflow-y-auto p-3 space-y-2 lg:block">
+      <div class="text-xs font-semibold text-slate-500 uppercase px-1 flex justify-between">
+        <span>会话队列</span><span class="text-[10px] font-normal text-slate-400">实时同步</span>
+      </div>
+      <div id="sessionList" class="space-y-2"></div>
+    </aside>
+
+    <!-- 中栏：接待区 -->
+    <main id="colChat" class="hidden lg:flex flex-1 flex-col bg-slate-50 overflow-hidden">
+      <div id="sessionControlBar" class="hidden bg-white border-b px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="truncate">会话: <b id="activeSidLabel" class="font-mono">-</b> (<b id="activeModeLabel">-</b>)</div>
+        <div class="flex gap-1.5">
+          <button id="btnTakeover" onclick="takeoverSession()" class="hidden bg-amber-500 text-white px-2.5 py-1 rounded-lg">🙋 接管</button>
+          <button id="btnRelease" onclick="releaseSession()" class="hidden bg-blue-500 text-white px-2.5 py-1 rounded-lg">🤖 交回AI</button>
+          <button id="btnClose" onclick="closeCurrentSession()" class="bg-red-50 border border-red-300 text-red-700 px-2.5 py-1 rounded-lg">结束并质检</button>
+        </div>
+      </div>
+
+      <div id="customerContextBar" class="hidden bg-white border-b px-4 py-2 space-y-1.5">
+        <div id="customerUserMeta" class="text-xs text-slate-700 flex items-center gap-2"></div>
+        <div id="customerOrderStrip" class="flex gap-2 overflow-x-auto no-scrollbar pb-0.5"></div>
+      </div>
+
+      <div id="summaryBanner" class="hidden bg-amber-50 border-b border-amber-200 px-4 py-2 text-xs text-amber-900 whitespace-pre-wrap"></div>
+      <div id="agentChatBox" class="flex-1 overflow-y-auto p-4 space-y-3"></div>
+
+      <div class="bg-white border-t p-3 space-y-2 shrink-0">
+        <div class="flex items-center justify-between gap-2">
+          <button id="btnCopilot" onclick="fetchSuggestion()" class="text-xs bg-purple-50 border border-purple-300 text-purple-700 px-3 py-1 rounded-lg font-medium">✨ AI 建议话术</button>
+          <span class="hidden sm:inline text-[11px] text-slate-400">点击气泡旁「💾 沉淀至缓存」可将问答加入 50ms 语义缓存</span>
+        </div>
+        <div class="flex gap-2">
+          <textarea id="agentInput" rows="2" placeholder="输入人工回复..." class="flex-1 border rounded-xl px-3 py-2 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); sendAgentReply();}"></textarea>
+          <button onclick="sendAgentReply()" class="bg-emerald-600 text-white px-4 sm:px-5 rounded-xl text-sm font-medium hover:bg-emerald-700">发送</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- 右栏：质检 & 知识库 -->
+    <aside id="colOps" class="hidden lg:flex w-full lg:w-96 bg-white border-l flex-col">
+      <div class="flex border-b text-xs font-medium">
+        <button id="tabBtnQA" onclick="switchRightTab('qa')" class="flex-1 py-2.5 border-b-2 border-blue-600 text-blue-600">📊 Auto-QA 质检</button>
+        <button id="tabBtnKB" onclick="switchRightTab('kb')" class="flex-1 py-2.5 text-slate-500">📚 知识库热更新</button>
+      </div>
+      <div id="panelQA" class="flex-1 overflow-y-auto p-4 space-y-2 text-xs"></div>
+      <div id="panelKB" class="hidden flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+        <div class="space-y-2 bg-slate-50 p-3 rounded-xl border">
+          <div class="font-semibold text-slate-700">1. 上传新规则文档（即时切片入库）</div>
+          <input id="kbTitle" type="text" placeholder="文档标题" class="w-full border rounded-lg px-2.5 py-1.5 bg-white text-base sm:text-xs" />
+          <input type="file" accept=".md,.txt" onchange="loadKbFile(event)" class="text-[11px] w-full" />
+          <textarea id="kbContent" rows="4" placeholder="粘贴规则内容..." class="w-full border rounded-lg p-2 bg-white text-base sm:text-xs"></textarea>
+          <button onclick="uploadKnowledge()" class="w-full bg-blue-600 text-white py-2 rounded-lg font-medium">🚀 一键热更新入库</button>
+        </div>
+        <div class="space-y-1.5">
+          <div class="font-semibold text-slate-700">2. 当前生效知识文档</div>
+          <div id="kbDocList" class="space-y-1.5"></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- 手机端底部 3 视图导航栏 -->
+  <nav class="lg:hidden bg-white border-t flex text-xs font-medium shrink-0">
+    <button id="mobNavQueue" onclick="switchMobileCol('queue')" class="flex-1 py-2.5 text-blue-600 border-t-2 border-blue-600">📋 会话队列</button>
+    <button id="mobNavChat" onclick="switchMobileCol('chat')" class="flex-1 py-2.5 text-slate-500">💬 接待对话</button>
+    <button id="mobNavOps" onclick="switchMobileCol('ops')" class="flex-1 py-2.5 text-slate-500">📊 质检/知识库</button>
+  </nav>
+
+  <script>
+    let adminToken = localStorage.getItem("cs_admin_token") || "";
+    const _origFetch = window.fetch.bind(window);
+    window.fetch = async (url, opts = {}) => {
+      if (typeof url === "string" && url.startsWith("/api/agent/") && url !== "/api/agent/login") {
+        opts.headers = Object.assign({}, opts.headers || {}, {"Authorization": "Bearer " + adminToken});
+      }
+      const res = await _origFetch(url, opts);
+      if ((res.status === 401 || res.status === 403) && typeof url === "string" && url.startsWith("/api/agent/") && url !== "/api/agent/login") {
+        openAdminModal();
+      }
+      return res;
+    };
+
+    function openAdminModal() {
+      document.getElementById("adminLoginModal").classList.remove("hidden");
+    }
+
+    function logoutAdmin() {
+      localStorage.removeItem("cs_admin_token");
+      adminToken = "";
+      if (agentWs) { agentWs.close(); agentWs = null; }
+      openAdminModal();
+    }
+
+    async function submitAdminLogin() {
+      const username = document.getElementById("adminUser").value.trim();
+      const password = document.getElementById("adminPass").value;
+      const err = document.getElementById("adminLoginErr");
+      err.classList.add("hidden");
+      const res = await _origFetch("/api/agent/login", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({username, password})
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        err.textContent = d.detail || "账号或密码错误";
+        err.classList.remove("hidden");
+        return;
+      }
+      const data = await res.json();
+      adminToken = data.access_token;
+      localStorage.setItem("cs_admin_token", adminToken);
+      document.getElementById("adminLoginModal").classList.add("hidden");
+      document.getElementById("adminPass").value = "";
+      connectAgentWs();
+      refreshAll();
+    }
+
+    let activeSid = "";
+    let agentWs = null;
+    window._qaPairs = [];
+
+    function switchMobileCol(col) {
+      const q = document.getElementById("colQueue");
+      const c = document.getElementById("colChat");
+      const o = document.getElementById("colOps");
+      q.classList.toggle("hidden", col !== "queue");
+      c.classList.toggle("hidden", col !== "chat");
+      c.classList.toggle("flex", col === "chat");
+      o.classList.toggle("hidden", col !== "ops");
+      o.classList.toggle("flex", col === "ops");
+      document.getElementById("mobNavQueue").className = col === "queue" ? "flex-1 py-2.5 text-blue-600 border-t-2 border-blue-600" : "flex-1 py-2.5 text-slate-500";
+      document.getElementById("mobNavChat").className = col === "chat" ? "flex-1 py-2.5 text-blue-600 border-t-2 border-blue-600" : "flex-1 py-2.5 text-slate-500";
+      document.getElementById("mobNavOps").className = col === "ops" ? "flex-1 py-2.5 text-blue-600 border-t-2 border-blue-600" : "flex-1 py-2.5 text-slate-500";
+    }
+
+    function showToast(msg, type = "info") {
+      const box = document.getElementById("toastBox");
+      const el = document.createElement("div");
+      const color = type === "error" ? "bg-red-600" : type === "success" ? "bg-emerald-600" : "bg-slate-800";
+      el.className = `${color} text-white text-xs px-4 py-2.5 rounded-xl shadow-lg pointer-events-auto transition-opacity duration-300`;
+      el.textContent = msg;
+      box.appendChild(el);
+      setTimeout(() => { el.classList.add("opacity-0"); setTimeout(() => el.remove(), 300); }, 2800);
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function connectAgentWs() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      if (!adminToken) return;
+      agentWs = new WebSocket(`${proto}://${location.host}/ws/agent?token=${encodeURIComponent(adminToken)}`);
+      agentWs.onclose = () => { if (adminToken) setTimeout(connectAgentWs, 3000); };
+      agentWs.onmessage = (evt) => {
+        const data = JSON.parse(evt.data);
+        if (data.type === "new_handoff") {
+          showToast(`🔔 新转人工会话: ${data.session_id}`, "error");
+          refreshAll();
+          if (!activeSid) selectSession(data.session_id);
+        } else if (data.type === "user_message" && data.session_id === activeSid) {
+          appendMsg("USER", data.content);
+        }
+      };
+    }
+
+    async function loadMetrics() {
+      const res = await fetch("/api/agent/metrics");
+      const m = await res.json();
+      document.getElementById("mTotal").textContent = m.total_sessions;
+      document.getElementById("mHandoff").textContent = m.handoff_rate + "%";
+      document.getElementById("mCache").textContent = m.cache_hits + " 次";
+      document.getElementById("mLatency").textContent = m.avg_latency_ms + " ms";
+      document.getElementById("mQA").textContent = m.avg_qa_score + " 分";
+    }
+
+    async function loadSessions() {
+      const res = await fetch("/api/agent/sessions");
+      const list = await res.json();
+      const box = document.getElementById("sessionList");
+      box.innerHTML = list.map(s => {
+        const badge = s.mode === "HUMAN_HANDLING"
+          ? `<span class="bg-red-100 text-red-700 px-1.5 py-0.5 rounded text-[10px] font-medium flex items-center gap-1"><span class="w-1.5 h-1.5 bg-red-600 rounded-full animate-ping"></span>人工接管</span>`
+          : s.mode === "CLOSED"
+          ? `<span class="bg-slate-200 text-slate-600 px-1.5 py-0.5 rounded text-[10px]">已结束</span>`
+          : `<span class="bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded text-[10px]">AI自动</span>`;
+        const mood = s.sentiment_score <= -0.5 ? `<span class="text-[10px] text-red-600 ml-1">😠</span>` : "";
+        return `
+          <div onclick="selectSession('${s.session_id}')" class="p-3 rounded-xl border cursor-pointer hover:bg-slate-50 transition ${activeSid===s.session_id ? 'border-blue-500 bg-blue-50/70' : ''}">
+            <div class="flex justify-between items-center text-xs font-medium">
+              <span>${escapeHtml(s.username)} <span class="text-[10px] text-slate-400">(${escapeHtml(s.vip_level)})</span>${mood}</span>${badge}
+            </div>
+            <div class="text-[11px] font-mono text-slate-500 mt-1">${escapeHtml(s.session_id)}</div>
+          </div>`;
+      }).join("");
+      return list;
+    }
+
+    async function loadCustomerOrders(sid) {
+      const res = await fetch(`/api/agent/sessions/${sid}/customer-orders`);
+      const data = await res.json();
+      const bar = document.getElementById("customerContextBar");
+      if (!data.user) { bar.classList.add("hidden"); return; }
+      bar.classList.remove("hidden");
+      document.getElementById("customerUserMeta").innerHTML = `
+        <span class="font-semibold">👤 ${escapeHtml(data.user.username)}</span>
+        <span class="bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded text-[10px] font-medium">${escapeHtml(data.user.vip_level)}</span>
+        <span class="text-slate-400">📱 ${escapeHtml(data.user.phone || "-")}</span>`;
+      document.getElementById("customerOrderStrip").innerHTML = data.orders.map(o => `
+        <div class="shrink-0 bg-slate-50 border rounded-lg px-2.5 py-1.5 text-[11px] space-y-0.5 min-w-[175px]">
+          <div class="flex justify-between font-mono font-semibold"><span>${escapeHtml(o.order_id)}</span><span class="text-blue-600">${escapeHtml(o.status)}</span></div>
+          <div class="text-slate-700 truncate">${escapeHtml(o.product_name)} · ¥${escapeHtml(o.amount)}</div>
+        </div>
+      `).join("");
+    }
+
+    async function selectSession(sid) {
+      activeSid = sid;
+      if (window.innerWidth < 1024) switchMobileCol("chat");
+      const all = await loadSessions();
+      const cur = all.find(x => x.session_id === sid);
+
+      if (cur) {
+        document.getElementById("sessionControlBar").classList.remove("hidden");
+        document.getElementById("activeSidLabel").textContent = sid;
+        document.getElementById("activeModeLabel").textContent = cur.mode;
+        document.getElementById("btnTakeover").classList.toggle("hidden", cur.mode !== "AI_AUTO");
+        document.getElementById("btnRelease").classList.toggle("hidden", cur.mode !== "HUMAN_HANDLING");
+        document.getElementById("btnClose").classList.toggle("hidden", cur.mode === "CLOSED");
+      }
+
+      loadCustomerOrders(sid);
+
+      const banner = document.getElementById("summaryBanner");
+      if (cur && cur.handoff_summary) {
+        banner.classList.remove("hidden");
+        banner.textContent = "📋 AI 交接摘要：\n" + cur.handoff_summary;
+      } else {
+        banner.classList.add("hidden");
+      }
+
+      const msgRes = await fetch(`/api/agent/sessions/${sid}/messages`);
+      const msgs = await msgRes.json();
+      document.getElementById("agentChatBox").innerHTML = "";
+      window._qaPairs = [];
+      let lastUserText = "";
+      msgs.forEach(m => {
+        if (m.sender_role === "USER") {
+          lastUserText = m.content.split("\n\n【系统多模态")[0];
+          appendMsg("USER", m.content);
+        } else {
+          appendMsg(m.sender_role, m.content, lastUserText);
+        }
+      });
+    }
+
+    function appendMsg(role, content, precedingUserQ = "") {
+      const box = document.getElementById("agentChatBox");
+      const div = document.createElement("div");
+      div.className = "p-3 rounded-xl text-sm border " + (role === "USER" ? "bg-white" : role === "HUMAN_AGENT" ? "bg-emerald-50 border-emerald-200" : "bg-blue-50/70 border-blue-100");
+      let promoteBtn = "";
+      if (role !== "USER" && precedingUserQ) {
+        const idx = window._qaPairs.push({q: precedingUserQ, a: content}) - 1;
+        promoteBtn = `<button onclick="promotePair(${idx})" class="text-[11px] text-blue-600 hover:underline ml-2">💾 沉淀至语义缓存</button>`;
+      }
+      div.innerHTML = `<div class="flex justify-between items-center text-[10px] font-bold text-slate-500 mb-1"><span>${escapeHtml(role)}</span>${promoteBtn}</div><div class="whitespace-pre-wrap">${escapeHtml(content)}</div>`;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function promotePair(idx) {
+      const pair = window._qaPairs[idx];
+      if (!pair) return;
+      const res = await fetch("/api/agent/cache/promote", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({question: pair.q, answer: pair.a})
+      });
+      const data = await res.json();
+      showToast(data.message, "success");
+      loadMetrics();
+    }
+
+    async function takeoverSession() {
+      if (!activeSid) return;
+      await fetch(`/api/agent/sessions/${activeSid}/takeover`, {method: "POST"});
+      showToast("已接管该会话，AI 已暂停回复", "success");
+      selectSession(activeSid);
+    }
+
+    async function releaseSession() {
+      if (!activeSid) return;
+      await fetch(`/api/agent/sessions/${activeSid}/release`, {method: "POST"});
+      showToast("已交回给 AI 自动接待", "info");
+      selectSession(activeSid);
+    }
+
+    async function fetchSuggestion() {
+      if (!activeSid) return showToast("请先选择左侧会话", "error");
+      const btn = document.getElementById("btnCopilot");
+      btn.textContent = "⏳ 生成中...";
+      const res = await fetch(`/api/agent/sessions/${activeSid}/suggestion`);
+      const data = await res.json();
+      document.getElementById("agentInput").value = data.suggestion;
+      btn.textContent = "✨ AI 建议话术";
+      showToast("已生成建议话术", "success");
+    }
+
+    function sendAgentReply() {
+      const input = document.getElementById("agentInput");
+      const text = input.value.trim();
+      if (!activeSid || !text || !agentWs) return;
+      agentWs.send(JSON.stringify({type: "agent_reply", session_id: activeSid, content: text}));
+      appendMsg("HUMAN_AGENT", text);
+      input.value = "";
+    }
+
+    async function closeCurrentSession() {
+      if (!activeSid) return;
+      const res = await fetch(`/api/agent/sessions/${activeSid}/close`, {method: "POST"});
+      const data = await res.json();
+      showToast(data.message, "success");
+      selectSession(activeSid);
+      setTimeout(() => { loadQA(); loadMetrics(); }, 2500);
+    }
+
+    async function loadQA() {
+      const res = await fetch("/api/agent/qa");
+      const items = await res.json();
+      document.getElementById("panelQA").innerHTML = items.map(q => `
+        <div class="p-3 rounded-xl border bg-slate-50 space-y-1">
+          <div class="flex justify-between font-semibold">
+            <span class="font-mono">${escapeHtml(q.session_id)}</span>
+            <span class="${q.qa_score >= 80 ? 'text-emerald-600' : 'text-red-600'}">${q.qa_score} 分</span>
+          </div>
+          <div>解决: ${q.is_resolved ? '✅' : '❌'} | 合规: ${q.compliance_pass ? '✅' : '❌'} | 幻觉: ${q.hallucination_detected ? '⚠️有' : '✅无'}</div>
+          <div class="text-slate-600">${escapeHtml(q.eval_reason || "")}</div>
+        </div>
+      `).join("") || "<div class='text-slate-400 text-center py-8'>暂无质检记录</div>";
+    }
+
+    async function loadKnowledgeDocs() {
+      const res = await fetch("/api/agent/knowledge");
+      const docs = await res.json();
+      document.getElementById("kbDocList").innerHTML = docs.map(d => `
+        <div class="p-2.5 rounded-lg border bg-slate-50 flex justify-between items-center">
+          <div>
+            <div class="font-medium text-slate-800">${escapeHtml(d.doc_title)}</div>
+            <div class="text-[10px] text-slate-400">${escapeHtml(d.doc_id)}</div>
+          </div>
+          <span class="bg-blue-100 text-blue-700 px-2 py-0.5 rounded-full text-[10px]">${d.chunk_count} 切片</span>
+        </div>
+      `).join("");
+    }
+
+    function loadKbFile(evt) {
+      const file = evt.target.files[0];
+      if (!file) return;
+      if (!document.getElementById("kbTitle").value) {
+        document.getElementById("kbTitle").value = file.name.replace(/\.(md|txt)$/i, "");
+      }
+      const reader = new FileReader();
+      reader.onload = (e) => { document.getElementById("kbContent").value = e.target.result; };
+      reader.readAsText(file, "utf-8");
+    }
+
+    async function uploadKnowledge() {
+      const doc_title = document.getElementById("kbTitle").value.trim();
+      const content = document.getElementById("kbContent").value.trim();
+      if (!doc_title || !content) return showToast("请填写文档标题和内容", "error");
+      const res = await fetch("/api/agent/knowledge/upload", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({doc_title, content})
+      });
+      const data = await res.json();
+      showToast(data.message, "success");
+      loadKnowledgeDocs();
+    }
+
+    function switchRightTab(tab) {
+      const isQA = tab === "qa";
+      document.getElementById("panelQA").classList.toggle("hidden", !isQA);
+      document.getElementById("panelKB").classList.toggle("hidden", isQA);
+      document.getElementById("tabBtnQA").className = isQA ? "flex-1 py-2.5 border-b-2 border-blue-600 text-blue-600" : "flex-1 py-2.5 text-slate-500";
+      document.getElementById("tabBtnKB").className = !isQA ? "flex-1 py-2.5 border-b-2 border-blue-600 text-blue-600" : "flex-1 py-2.5 text-slate-500";
+      if (!isQA) loadKnowledgeDocs();
+    }
+
+    function refreshAll() {
+      loadMetrics();
+      loadSessions();
+      loadQA();
+      loadKnowledgeDocs();
+    }
+
+    if (!adminToken) { openAdminModal(); } else { connectAgentWs(); refreshAll(); }
+  </script>
+</body>
+</html>
